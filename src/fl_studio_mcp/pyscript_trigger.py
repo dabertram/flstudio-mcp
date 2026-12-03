@@ -1,138 +1,89 @@
-"""Trigger FL's "Run last script again" hotkey from the daemon.
+"""Trigger FL's "Run last script again" hotkey -- cross-platform dispatcher.
 
-Windows uses the existing AttachThreadInput + synthetic-Alt focus path, then
-sends Ctrl+Alt+Y. macOS activates FL Studio through AppleScript, then sends
-Cmd+Opt+Y through pyautogui. The Piano Roll must be FL's active panel for the
-shortcut to fire because "Run last script again" is a piano-roll command.
+FL re-reads the piano-roll .pyscript on this hotkey, so paired with pyscript_gen
+this applies fresh notes with no manual click. The platform-specific mechanics
+(window focus + key send) live in the ``_trigger_{win32,darwin,linux}`` modules;
+this module picks the right one AT CALL TIME so merely importing it never touches
+a foreign platform's APIs (notably ``ctypes.windll`` on macOS/Linux).
+
+The hotkey defaults to Ctrl+Alt+Y and can be overridden with
+``FLSTUDIO_MCP_TRIGGER_HOTKEY`` (e.g. "ctrl+alt+y" or "cmd+alt+y").
 """
 
 from __future__ import annotations
 
-import subprocess
+import os
 import sys
-import time
+
+DEFAULT_HOTKEY = ("ctrl", "alt", "y")
+_TRIGGER_MODES = {"auto", "hotkey", "manual"}
 
 
-def _trigger_macos(settle=0.35):
-    """Focus FL Studio on macOS and send Cmd+Opt+Y."""
-    try:
-        subprocess.check_call(
-            ["osascript", "-e", 'tell application "FL Studio" to activate'],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        focused = True
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
-        return {
-            "platform": "macos",
-            "fl_found": False,
-            "focused": False,
-            "sent_hotkey": False,
-            "shortcut": "Cmd+Opt+Y",
-            "error": f"{type(e).__name__}: {e}",
-        }
-
-    import pyautogui
-
-    pyautogui.FAILSAFE = False
-    time.sleep(settle)
-    pyautogui.hotkey("command", "option", "y")
-    return {
-        "platform": "macos",
-        "fl_found": True,
-        "focused": focused,
-        "sent_hotkey": True,
-        "shortcut": "Cmd+Opt+Y",
-    }
+def _hotkey() -> tuple[str, ...]:
+    env = os.environ.get("FLSTUDIO_MCP_TRIGGER_HOTKEY")
+    if env:
+        keys = tuple(k.strip().lower() for k in env.replace(" ", "").split("+") if k.strip())
+        if keys:
+            return keys
+    return DEFAULT_HOTKEY
 
 
-def _windows_api():
-    import ctypes
-    from ctypes import wintypes
-
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
-
-    user32.FindWindowW.restype = wintypes.HWND
-    user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-    user32.GetForegroundWindow.restype = wintypes.HWND
-    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-    user32.SetForegroundWindow.restype = wintypes.BOOL
-    user32.BringWindowToTop.argtypes = [wintypes.HWND]
-    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-    user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
-    user32.IsIconic.argtypes = [wintypes.HWND]
-    return user32, kernel32
+def trigger_mode() -> str:
+    """Return the macOS trigger mode: auto, hotkey-only, or manual apply."""
+    mode = os.environ.get("FLSTUDIO_MCP_TRIGGER_MODE", "auto").strip().lower()
+    mode = mode.replace("_", "-")
+    if mode == "hotkey-only":
+        mode = "hotkey"
+    return mode if mode in _TRIGGER_MODES else "auto"
 
 
-def find_fl_hwnd():
-    """Return the FL Studio main-window handle on Windows."""
-    if sys.platform != "win32":
-        return None
-    _u, _k = _windows_api()
-    _FL_WINDOW_CLASS = "TFruityLoopsMainForm"   # FL Studio main window (Delphi VCL)
-    return _u.FindWindowW(_FL_WINDOW_CLASS, None)
-
-
-def force_focus(hwnd):
-    """Force a window to the foreground, defeating Windows foreground-lock."""
-    if sys.platform != "win32":
-        return False
-    if not hwnd:
-        return False
-    _u, _k = _windows_api()
-    _SW_RESTORE = 9
-    _VK_MENU = 0x12          # Alt
-    _KEYEVENTF_KEYUP = 0x02
-    if _u.IsIconic(hwnd):
-        _u.ShowWindow(hwnd, _SW_RESTORE)
-    fg = _u.GetForegroundWindow()
-    cur_tid = _k.GetCurrentThreadId()
-    fg_tid = _u.GetWindowThreadProcessId(fg, None)
-    tgt_tid = _u.GetWindowThreadProcessId(hwnd, None)
-    _u.AttachThreadInput(cur_tid, fg_tid, True)
-    _u.AttachThreadInput(cur_tid, tgt_tid, True)
-    # A synthetic Alt tap lets SetForegroundWindow succeed under foreground-lock.
-    _u.keybd_event(_VK_MENU, 0, 0, 0)
-    _u.keybd_event(_VK_MENU, 0, _KEYEVENTF_KEYUP, 0)
-    _u.BringWindowToTop(hwnd)
-    _u.SetForegroundWindow(hwnd)
-    _u.AttachThreadInput(cur_tid, fg_tid, False)
-    _u.AttachThreadInput(cur_tid, tgt_tid, False)
-    return _u.GetForegroundWindow() == hwnd
-
-
-def _trigger_windows(settle=0.35):
-    """Focus FL Studio on Windows and send Ctrl+Alt+Y."""
-    import pyautogui
-
-    pyautogui.FAILSAFE = False
-    hwnd = find_fl_hwnd()
-    focused = force_focus(hwnd) if hwnd else False
-    time.sleep(settle)
-    pyautogui.hotkey("ctrl", "alt", "y")
-    return {
-        "platform": "windows",
-        "fl_found": bool(hwnd),
-        "focused": bool(focused),
-        "sent_hotkey": True,
-        "shortcut": "Ctrl+Alt+Y",
-    }
-
-
-def trigger_run_last_script(settle=0.35):
-    """Focus FL Studio and send the platform "Run last script again" shortcut."""
+def platform_name() -> str:
     if sys.platform == "win32":
-        return _trigger_windows(settle)
+        return "win32"
     if sys.platform == "darwin":
-        return _trigger_macos(settle)
-    return {
-        "platform": sys.platform,
-        "fl_found": False,
-        "focused": False,
-        "sent_hotkey": False,
-        "shortcut": "Ctrl+Alt+Y",
-        "error": "Automatic pyscript triggering is only supported on Windows and macOS.",
-    }
+        return "darwin"
+    return "linux"
+
+
+def trigger_run_last_script(settle: float = 0.35) -> dict:
+    """Return the trigger outcome without claiming FL ran the generated script.
+
+    macOS supports ``FLSTUDIO_MCP_TRIGGER_MODE=auto|hotkey|manual``. Manual mode
+    writes the script but deliberately performs no focus or keyboard automation.
+    Other platforms retain their existing automatic trigger behavior.
+    """
+    hotkey = _hotkey()
+    shortcut = "+".join(hotkey)
+    plat = platform_name()
+    mode = trigger_mode() if plat == "darwin" else "auto"
+    if mode == "manual":
+        return {
+            "platform": plat,
+            "mode": mode,
+            "fl_found": None,
+            "focused": False,
+            "hotkey": shortcut,
+            "sent_hotkey": False,
+            "manual_required": True,
+            "note": ("Manual apply mode: click FL's Piano Roll and press "
+                     f"{shortcut} to run the generated script."),
+        }
+    try:
+        if plat == "darwin":
+            from ._trigger_darwin import trigger as _darwin_impl
+
+            return _darwin_impl(hotkey=hotkey, settle=settle, mode=mode)
+        if plat == "win32":
+            from ._trigger_win32 import trigger as _impl
+        else:
+            from ._trigger_linux import trigger as _impl
+    except Exception as e:
+        return {"platform": plat, "mode": mode, "fl_found": None, "focused": False,
+                "hotkey": shortcut, "sent_hotkey": False, "manual_required": True,
+                "note": "trigger backend unavailable on this platform (%s)" % e}
+    result = _impl(hotkey=hotkey, settle=settle)
+    result.setdefault("mode", mode)
+    result.setdefault("sent_hotkey", True)
+    result.setdefault("manual_required", False)
+    return result
+

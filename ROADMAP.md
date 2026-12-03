@@ -131,14 +131,44 @@ so it ships inside the wheel.
 
 - [ ] `skills/flstudio-production/SKILL.md` orchestration layer with deep
       content in `references/`. Under 500 lines.
-- [ ] `evals/evals.json` — 10 questions exercising the full tool surface.
+- [x] `evals/evals.json` — 10 questions exercising the full tool surface
+      (15 prompts, incl. Tier 1/2, deep VST control and app process control).
 - [ ] `.claude-plugin/marketplace.json` so this can live in
       `rosasynthesiz-skills` as an installable plugin.
-- [ ] `AGENTS.md` describing the agentic workflow for future Claude sessions
+- [x] `AGENTS.md` describing the agentic workflow for future Claude sessions
       working on this codebase.
 - [ ] Demo video and screenshots in `docs/`.
-- [ ] GitHub Actions for linting and the standalone bridge tests (mock FL).
-- [ ] Pin a known-working FL Studio version range in README.
+- [x] GitHub Actions for linting and the standalone bridge tests (mock FL).
+- [x] Pin a known-working FL Studio version range in README
+      (FL 2025: Windows build 5319, macOS build 4597).
+
+## Cross-platform hardening (2026, in progress on `macos-parity-hardening`)
+
+Bringing production-quality macOS support alongside Windows, plus a test/CI
+foundation and a generic deep VST control layer. Shipped so far:
+
+- **Tests/CI**: pytest suite (offline pure-logic + mock-FL bridge), GitHub
+  Actions (ruff + pytest on 3.10–3.12; mypy informational), gradual typing.
+- **Cross-platform bug fixes**: platform-adapter script trigger (no more
+  `ctypes.windll` at import on macOS), centralised FL path discovery, atomic
+  change-log, port cleanup on exit, clearer mix-doctor partial-diagnosis signal.
+- **macOS parity**: self-provisioning **virtual CoreMIDI ports** (no manual IAC
+  setup), reworked `install_macos.sh`, `fl_capabilities` introspection.
+- **Generic deep VST control**: generator (`slot=-1`) addressing, param search,
+  role grouping + controllability tiers, runtime unit calibration with a
+  persistent cache, unit-targeted set, and semantic intents — for any plugin.
+- **Setup**: `fl-studio-mcp-install` detects MCP clients and registers the
+  server safely (backup + idempotent merge).
+
+- **App control**: `fl_studio_start` / `fl_studio_stop` / `fl_studio_status`
+  (OS-level, Windows + macOS), reported in `fl_capabilities`.
+
+The end-to-end macOS parity pass (FL 2025 build 4597) is done and README
+support messaging lists Windows + macOS. Remaining (needs a live FL session):
+re-validation of the playlist/arrangement-read/channel-grid/pattern handlers
+after the latest controller reload, per-synth curated param maps, macOS
+trigger fallbacks (hotkey-only / manual mode), benchmarks, and a full Windows
+regression pass.
 
 ## Out of scope (intentionally)
 

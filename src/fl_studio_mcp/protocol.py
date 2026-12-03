@@ -29,8 +29,6 @@ import os
 import platform
 import secrets
 import string
-from typing import Tuple
-
 
 # Bump when the wire format changes incompatibly. Server and FL refuse to
 # talk to a mismatched peer.
@@ -41,6 +39,11 @@ HEARTBEAT_STALE_SECONDS = 3.0
 
 # Server-side timeout for any single command round trip.
 DEFAULT_TIMEOUT_SECONDS = 5.0
+
+# Heavier reads (aggregate project state, big paginated lists, VST param dumps)
+# can legitimately take longer on large projects, so they get more headroom
+# than the 5 s default. Callers may still pass an explicit timeout to override.
+HEAVY_TIMEOUT_SECONDS = 15.0
 
 # How often the FL controller emits a heartbeat SysEx.
 HEARTBEAT_INTERVAL_SECONDS = 0.5
@@ -155,6 +158,44 @@ CMD_ARRANGE_ADD_MARKER = "arrange_add_marker"          # addAutoTimeMarker at a 
 # Note-bridge hardening -- ensure the Piano roll is open before a note-write
 CMD_ENSURE_PIANO_ROLL = "ensure_piano_roll"            # ui.showWindow(widPianoRoll)
 
+# Playlist track control (Tier 1) -- names/mute/solo/color (1-based track index)
+CMD_PLAYLIST_TRACK_LIST = "playlist_track_list"        # paginated: name/mute/solo/selected
+CMD_PLAYLIST_GET_TRACK = "playlist_get_track"          # one track's state (for safe_write snapshot)
+CMD_PLAYLIST_MUTE_TRACK = "playlist_mute_track"        # muteTrack (state-aware)
+CMD_PLAYLIST_SOLO_TRACK = "playlist_solo_track"        # soloTrack (state-aware)
+CMD_PLAYLIST_SET_NAME = "playlist_set_track_name"      # setTrackName
+CMD_PLAYLIST_SET_COLOR = "playlist_set_track_color"    # setTrackColor
+
+# Arrangement read (Tier 1) -- selection range + markers + current time
+CMD_ARRANGE_GET_SELECTION = "arrange_get_selection"    # selectionStart/End/IsActive + currentTime
+CMD_ARRANGE_GET_MARKERS = "arrange_get_markers"        # scan getMarkerName (capped)
+
+# Channel step-sequencer grid (Tier 2) -- draw drum patterns without the piano roll
+CMD_CHANNEL_GET_GRID = "channel_get_grid"              # getGridBit per step
+CMD_CHANNEL_GET_GRID_BIT = "channel_get_grid_bit"      # one bit (for safe_write snapshot)
+CMD_CHANNEL_SET_GRID_BIT = "channel_set_grid_bit"      # setGridBit(channel, step, value)
+CMD_CHANNEL_CLEAR_GRID = "channel_clear_grid"          # setGridBit 0 across steps
+
+
+# Commands whose round trip can be slow on large projects (aggregate reads, big
+# paginated lists, VST param dumps) -> a longer default timeout than 5 s.
+_HEAVY_COMMANDS = frozenset({
+    CMD_GET_PROJECT_STATE,
+    CMD_MIXER_LIST_TRACKS,
+    CMD_CHANNEL_LIST,
+    CMD_PLUGIN_GET_PARAMS,
+    CMD_MIXER_GET_ROUTING_ALL,
+    CMD_CHANNEL_GET_GRID,
+    CMD_PLAYLIST_TRACK_LIST,
+    CMD_ARRANGE_GET_MARKERS,
+})
+
+
+def command_timeout(command: str) -> float:
+    """Default timeout for a command class; heavy reads get more headroom.
+    An explicit per-call timeout always overrides this."""
+    return HEAVY_TIMEOUT_SECONDS if command in _HEAVY_COMMANDS else DEFAULT_TIMEOUT_SECONDS
+
 
 # ---------------------------------------------------------------------------
 # SysEx wire format
@@ -201,7 +242,7 @@ def encode_message(direction: int, request_id: str, payload: dict) -> bytes:
     return bytes(out)
 
 
-def decode_message(data) -> Tuple[int, str, dict] | None:
+def decode_message(data) -> tuple[int, str, dict] | None:
     """Decode a SysEx payload. Returns None if not one of ours.
 
     ``data`` is the bytes between F0 and F7 (mido strips the framing).

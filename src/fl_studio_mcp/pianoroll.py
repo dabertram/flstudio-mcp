@@ -37,16 +37,24 @@ def apply_notes(notes, mode="replace", trigger=True, quantize=None, snap_ends=Fa
 
     if not trigger:
         result["triggered"] = False
+        result["manual_required"] = True
         return result
 
     try:
         from .pyscript_trigger import trigger_run_last_script
         trig = trigger_run_last_script()
-        shortcut = trig.get("shortcut", "Ctrl+Alt+Y")
-        result["triggered"] = bool(trig.get("sent_hotkey", True))
-        result["focused"] = trig.get("focused", False)
+        shortcut = trig.get("hotkey") or trig.get("shortcut") or "Ctrl+Alt+Y"
+        result["triggered"] = bool(trig.get("sent_hotkey", False))
+        result["focused"] = bool(trig.get("focused", False))
+        result["trigger_mode"] = trig.get("mode", "auto")
+        result["manual_required"] = bool(
+            trig.get("manual_required", not result["triggered"])
+        )
+        result["shortcut"] = shortcut
         if trig.get("error"):
             result["error"] = trig["error"]
+        if trig.get("note"):
+            result["trigger_note"] = trig["note"]
         # The trigger can't confirm the script actually ran. The Piano roll is
         # auto-opened by the caller, but the shortcut only fires OUR script if
         # MCP_Apply was run once this FL session (no API to arm it). So if notes
@@ -54,12 +62,12 @@ def apply_notes(notes, mode="replace", trigger=True, quantize=None, snap_ends=Fa
         result["setup"] = ("If notes did not appear: run 'MCP Apply' ONCE from the "
                            "Piano roll Scripting menu this FL session (the only "
                            "manual step -- arms the shortcut; no FL API to automate it).")
-        if not result["triggered"]:
+        if result["manual_required"]:
             result["hint"] = (
-                "Notes written but auto-trigger is unsupported here. Click "
-                f"the FL Piano roll and press {shortcut} to apply."
+                "Script written but the hotkey was not sent. Click the FL Piano roll "
+                f"and press {shortcut} to apply."
             )
-        elif not trig.get("focused"):
+        elif not result["focused"] and result["trigger_mode"] == "auto":
             result["hint"] = (
                 "Could not focus FL automatically -- click the FL Piano roll "
                 f"and press {shortcut}."
@@ -67,6 +75,7 @@ def apply_notes(notes, mode="replace", trigger=True, quantize=None, snap_ends=Fa
     except Exception as e:
         # Script is written regardless; trigger is best-effort.
         result["triggered"] = False
+        result["manual_required"] = True
         result["error"] = f"{type(e).__name__}: {e}"
         result["hint"] = (
             f"Notes written but auto-trigger failed ({e}). Click the FL Piano "
