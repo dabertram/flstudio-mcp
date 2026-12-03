@@ -16,6 +16,7 @@ import os
 import sys
 
 DEFAULT_HOTKEY = ("ctrl", "alt", "y")
+_TRIGGER_MODES = {"auto", "hotkey", "manual"}
 
 
 def _hotkey() -> tuple[str, ...]:
@@ -27,6 +28,15 @@ def _hotkey() -> tuple[str, ...]:
     return DEFAULT_HOTKEY
 
 
+def trigger_mode() -> str:
+    """Return the macOS trigger mode: auto, hotkey-only, or manual apply."""
+    mode = os.environ.get("FLSTUDIO_MCP_TRIGGER_MODE", "auto").strip().lower()
+    mode = mode.replace("_", "-")
+    if mode == "hotkey-only":
+        mode = "hotkey"
+    return mode if mode in _TRIGGER_MODES else "auto"
+
+
 def platform_name() -> str:
     if sys.platform == "win32":
         return "win32"
@@ -36,22 +46,44 @@ def platform_name() -> str:
 
 
 def trigger_run_last_script(settle: float = 0.35) -> dict:
-    """Focus FL and send the run-last-script hotkey. Returns a dict describing
-    what happened: ``{platform, fl_found, focused, hotkey, note?}``. The trigger
-    is best-effort -- it cannot confirm the script actually ran (see the
-    ``setup`` hint the caller adds)."""
+    """Return the trigger outcome without claiming FL ran the generated script.
+
+    macOS supports ``FLSTUDIO_MCP_TRIGGER_MODE=auto|hotkey|manual``. Manual mode
+    writes the script but deliberately performs no focus or keyboard automation.
+    Other platforms retain their existing automatic trigger behavior.
+    """
     hotkey = _hotkey()
+    shortcut = "+".join(hotkey)
     plat = platform_name()
+    mode = trigger_mode() if plat == "darwin" else "auto"
+    if mode == "manual":
+        return {
+            "platform": plat,
+            "mode": mode,
+            "fl_found": None,
+            "focused": False,
+            "hotkey": shortcut,
+            "sent_hotkey": False,
+            "manual_required": True,
+            "note": ("Manual apply mode: click FL's Piano Roll and press "
+                     f"{shortcut} to run the generated script."),
+        }
     try:
+        if plat == "darwin":
+            from ._trigger_darwin import trigger as _darwin_impl
+
+            return _darwin_impl(hotkey=hotkey, settle=settle, mode=mode)
         if plat == "win32":
             from ._trigger_win32 import trigger as _impl
-        elif plat == "darwin":
-            from ._trigger_darwin import trigger as _impl
         else:
             from ._trigger_linux import trigger as _impl
     except Exception as e:
-        return {"platform": plat, "fl_found": None, "focused": False,
-                "hotkey": "+".join(hotkey),
+        return {"platform": plat, "mode": mode, "fl_found": None, "focused": False,
+                "hotkey": shortcut, "sent_hotkey": False, "manual_required": True,
                 "note": "trigger backend unavailable on this platform (%s)" % e}
-    return _impl(hotkey=hotkey, settle=settle)
+    result = _impl(hotkey=hotkey, settle=settle)
+    result.setdefault("mode", mode)
+    result.setdefault("sent_hotkey", True)
+    result.setdefault("manual_required", False)
+    return result
 

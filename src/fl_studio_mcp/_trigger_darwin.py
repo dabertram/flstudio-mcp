@@ -1,20 +1,12 @@
 """macOS implementation of the piano-roll script trigger.
 
-Strategy (matches the Windows behaviour, adapted to macOS):
-  1. Bring FL Studio to the foreground with ``open -a <FL app>`` (no hard-coded
-     version -- the app is discovered, e.g. "FL Studio 2025.app").
-  2. Send the "Run last script again" hotkey to the now-frontmost app via
-     pyautogui.
+``auto`` activates the discovered FL Studio app with AppleScript before sending
+the run-last-script hotkey. ``hotkey`` skips activation for users who focus FL
+themselves. The dispatcher also provides a manual mode that sends nothing.
 
-Notes / caveats:
-  * Sending synthetic keystrokes requires macOS **Accessibility** permission for
-    the process running this code (System Settings > Privacy & Security >
-    Accessibility). Without it the hotkey silently does nothing -- surfaced in
-    the returned ``note``.
-  * The Piano Roll must be FL's active panel for the shortcut to fire (same as
-    on Windows).
-  * The default hotkey is Ctrl+Alt+Y; override with FLSTUDIO_MCP_TRIGGER_HOTKEY
-    if a given FL/macOS build maps "Run last script again" differently.
+Synthetic keystrokes require macOS Accessibility permission. The Piano Roll must
+be FL's active panel. Override the default Ctrl+Alt+Y shortcut with
+FLSTUDIO_MCP_TRIGGER_HOTKEY if the FL/macOS build uses a different mapping.
 """
 
 from __future__ import annotations
@@ -39,36 +31,62 @@ def find_fl_app() -> str | None:
 
 
 def _activate(app_path: str) -> bool:
-    """Bring FL to the front. ``open -a`` activates without needing the exact
-    (versioned) app name or the process name."""
+    """Activate the versioned FL app by its bundle display name."""
+    app_name = os.path.splitext(os.path.basename(app_path))[0]
+    app_name = app_name.replace("\\", "\\\\").replace('"', '\\"')
     try:
-        subprocess.run(["open", "-a", app_path], check=True,
-                       capture_output=True, timeout=5)
+        subprocess.run(["osascript", "-e", f'tell application "{app_name}" to activate'],
+                       check=True, capture_output=True, timeout=5)
         return True
     except Exception:
         return False
 
 
-def trigger(hotkey=("ctrl", "alt", "y"), settle=0.35):
-    """Focus FL and send the run-last-script hotkey. Returns what it did."""
-    app = find_fl_app()
+def trigger(hotkey=("ctrl", "alt", "y"), settle=0.35, mode="auto"):
+    """Return exactly which trigger steps completed and whether manual apply is needed."""
+    shortcut = "+".join(hotkey)
+    app = find_fl_app() if mode == "auto" else None
     focused = _activate(app) if app else False
-    time.sleep(settle)
+    result = {
+        "platform": "darwin",
+        "mode": mode,
+        "fl_found": bool(app) if mode == "auto" else None,
+        "focused": focused,
+        "hotkey": shortcut,
+        "app": app,
+        "sent_hotkey": False,
+        "manual_required": True,
+        "note": None,
+    }
+    if mode == "auto" and not app:
+        result["note"] = (
+            "FL Studio.app not found under /Applications. Set %s to its path, or click "
+            "FL's Piano Roll and press %s to apply manually." % (_APP_ENV, shortcut)
+        )
+        return result
+    if mode == "auto" and not focused:
+        result["note"] = (
+            "Could not activate FL Studio. Click FL's Piano Roll and press %s to apply "
+            "manually, or use hotkey mode after focusing FL yourself." % shortcut
+        )
+        return result
+    if mode == "hotkey":
+        result["note"] = (
+            "Hotkey-only mode: FL's Piano Roll must be focused before the tool call; "
+            "FL activation was not attempted."
+        )
 
-    note = None
+    time.sleep(settle)
     try:
         import pyautogui
 
         pyautogui.FAILSAFE = False
         pyautogui.hotkey(*hotkey)
+        result["sent_hotkey"] = True
+        result["manual_required"] = False
     except Exception as e:
-        note = ("could not send hotkey (%s). On macOS this usually means the "
-                "process lacks Accessibility permission (System Settings > "
-                "Privacy & Security > Accessibility)." % e)
-
-    if not app:
-        note = ("FL Studio.app not found under /Applications. Set %s to its path "
-                "if installed elsewhere." % _APP_ENV)
-
-    return {"platform": "darwin", "fl_found": bool(app), "focused": bool(focused),
-            "hotkey": "+".join(hotkey), "app": app, "note": note}
+        result["note"] = ("could not send hotkey (%s). On macOS this usually means the "
+                          "process lacks Accessibility permission (System Settings > "
+                          "Privacy & Security > Accessibility). Click FL's Piano Roll "
+                          "and press %s to apply manually." % (e, shortcut))
+    return result

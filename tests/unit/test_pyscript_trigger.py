@@ -15,6 +15,18 @@ from fl_studio_mcp import pyscript_trigger as pt
 pytestmark = pytest.mark.unit
 
 
+class _FakePyAutoGUI:
+    def __init__(self, error=None):
+        self.FAILSAFE = True
+        self.error = error
+        self.hotkeys = []
+
+    def hotkey(self, *keys):
+        self.hotkeys.append(keys)
+        if self.error:
+            raise self.error
+
+
 def test_import_does_not_crash():
     # Reaching here means the module imported cleanly on this platform.
     assert hasattr(pt, "trigger_run_last_script")
@@ -39,6 +51,50 @@ class TestHotkey:
         assert pt._hotkey() == ("ctrl", "shift", "r")
 
 
+class TestTriggerMode:
+    def test_default(self, monkeypatch):
+        monkeypatch.delenv("FLSTUDIO_MCP_TRIGGER_MODE", raising=False)
+        assert pt.trigger_mode() == "auto"
+
+    @pytest.mark.parametrize("value", ["hotkey", "hotkey-only", "HOTKEY_ONLY"])
+    def test_hotkey_aliases(self, monkeypatch, value):
+        monkeypatch.setenv("FLSTUDIO_MCP_TRIGGER_MODE", value)
+        assert pt.trigger_mode() == "hotkey"
+
+    def test_unknown_falls_back_to_auto(self, monkeypatch):
+        monkeypatch.setenv("FLSTUDIO_MCP_TRIGGER_MODE", "invalid")
+        assert pt.trigger_mode() == "auto"
+
+    def test_manual_sends_no_automation(self, monkeypatch):
+        monkeypatch.setattr(pt, "platform_name", lambda: "darwin")
+        monkeypatch.setenv("FLSTUDIO_MCP_TRIGGER_MODE", "manual")
+        monkeypatch.setenv("FLSTUDIO_MCP_TRIGGER_HOTKEY", "cmd+alt+y")
+        result = pt.trigger_run_last_script()
+        assert result["sent_hotkey"] is False
+        assert result["manual_required"] is True
+        assert result["focused"] is False
+        assert result["hotkey"] == "cmd+alt+y"
+        assert "press cmd+alt+y" in result["note"]
+
+    def test_windows_backend_contract_is_unchanged(self, monkeypatch):
+        calls = []
+
+        class Backend:
+            @staticmethod
+            def trigger(hotkey, settle):
+                calls.append((hotkey, settle))
+                return {"platform": "win32", "fl_found": True, "focused": True}
+
+        monkeypatch.setattr(pt, "platform_name", lambda: "win32")
+        monkeypatch.setenv("FLSTUDIO_MCP_TRIGGER_MODE", "manual")
+        monkeypatch.setitem(sys.modules, "fl_studio_mcp._trigger_win32", Backend)
+        result = pt.trigger_run_last_script(settle=0.2)
+        assert calls == [(("ctrl", "alt", "y"), 0.2)]
+        assert result["mode"] == "auto"
+        assert result["sent_hotkey"] is True
+        assert result["manual_required"] is False
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS-only backend")
 def test_darwin_find_fl_app_env_override(monkeypatch, tmp_path):
     from fl_studio_mcp import _trigger_darwin as td
@@ -47,3 +103,91 @@ def test_darwin_find_fl_app_env_override(monkeypatch, tmp_path):
     fake.mkdir()
     monkeypatch.setenv("FLSTUDIO_MCP_APP", str(fake))
     assert td.find_fl_app() == str(fake)
+
+
+class TestDarwinTrigger:
+    def test_activation_uses_applescript(self, monkeypatch):
+        from fl_studio_mcp import _trigger_darwin as td
+
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append((command, kwargs))
+
+        monkeypatch.setattr(td.subprocess, "run", run)
+        assert td._activate("/Applications/FL Studio 2025.app") is True
+        assert calls[0][0] == [
+            "osascript", "-e", 'tell application "FL Studio 2025" to activate'
+        ]
+        assert calls[0][1]["check"] is True
+
+    def test_auto_activates_then_sends_hotkey(self, monkeypatch):
+        from fl_studio_mcp import _trigger_darwin as td
+
+        fake = _FakePyAutoGUI()
+        monkeypatch.setitem(sys.modules, "pyautogui", fake)
+        monkeypatch.setattr(td, "find_fl_app", lambda: "/Applications/FL Studio 2025.app")
+        monkeypatch.setattr(td, "_activate", lambda app: True)
+        monkeypatch.setattr(td.time, "sleep", lambda seconds: None)
+        result = td.trigger(hotkey=("cmd", "alt", "y"), mode="auto")
+        assert fake.hotkeys == [("cmd", "alt", "y")]
+        assert result["focused"] is True
+        assert result["sent_hotkey"] is True
+        assert result["manual_required"] is False
+        assert result["hotkey"] == "cmd+alt+y"
+
+    def test_activation_failure_requires_manual_apply(self, monkeypatch):
+        from fl_studio_mcp import _trigger_darwin as td
+
+        fake = _FakePyAutoGUI()
+        monkeypatch.setitem(sys.modules, "pyautogui", fake)
+        monkeypatch.setattr(td, "find_fl_app", lambda: "/Applications/FL Studio 2025.app")
+        monkeypatch.setattr(td, "_activate", lambda app: False)
+        result = td.trigger(settle=0)
+        assert fake.hotkeys == []
+        assert result["sent_hotkey"] is False
+        assert result["manual_required"] is True
+        assert "Could not activate" in result["note"]
+
+    def test_missing_app_requires_manual_apply(self, monkeypatch):
+        from fl_studio_mcp import _trigger_darwin as td
+
+        fake = _FakePyAutoGUI()
+        monkeypatch.setitem(sys.modules, "pyautogui", fake)
+        monkeypatch.setattr(td, "find_fl_app", lambda: None)
+        result = td.trigger(settle=0)
+        assert fake.hotkeys == []
+        assert result["fl_found"] is False
+        assert result["sent_hotkey"] is False
+        assert result["manual_required"] is True
+
+    def test_hotkey_only_skips_app_discovery_and_activation(self, monkeypatch):
+        from fl_studio_mcp import _trigger_darwin as td
+
+        fake = _FakePyAutoGUI()
+        monkeypatch.setitem(sys.modules, "pyautogui", fake)
+        monkeypatch.setattr(td.time, "sleep", lambda seconds: None)
+
+        def unexpected_lookup():
+            raise AssertionError("hotkey-only mode must not discover or activate FL")
+
+        monkeypatch.setattr(td, "find_fl_app", unexpected_lookup)
+        result = td.trigger(hotkey=("ctrl", "alt", "y"), mode="hotkey")
+        assert fake.hotkeys == [("ctrl", "alt", "y")]
+        assert result["fl_found"] is None
+        assert result["focused"] is False
+        assert result["sent_hotkey"] is True
+        assert result["manual_required"] is False
+        assert "must be focused before" in result["note"]
+
+    def test_hotkey_failure_is_not_reported_as_sent(self, monkeypatch):
+        from fl_studio_mcp import _trigger_darwin as td
+
+        fake = _FakePyAutoGUI(RuntimeError("permission denied"))
+        monkeypatch.setitem(sys.modules, "pyautogui", fake)
+        monkeypatch.setattr(td.time, "sleep", lambda seconds: None)
+        result = td.trigger(hotkey=("cmd", "alt", "y"), mode="hotkey")
+        assert result["sent_hotkey"] is False
+        assert result["manual_required"] is True
+        assert "permission denied" in result["note"]
+        assert "cmd+alt+y" in result["note"]
