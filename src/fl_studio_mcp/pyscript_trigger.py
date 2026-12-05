@@ -6,8 +6,10 @@ this applies fresh notes with no manual click. The platform-specific mechanics
 this module picks the right one AT CALL TIME so merely importing it never touches
 a foreign platform's APIs (notably ``ctypes.windll`` on macOS/Linux).
 
-The hotkey defaults to Ctrl+Alt+Y and can be overridden with
-``FLSTUDIO_MCP_TRIGGER_HOTKEY`` (e.g. "ctrl+alt+y" or "cmd+alt+y").
+The hotkey defaults to Ctrl+Alt+Y (Windows/Linux) or Cmd+Opt+Y (macOS, where FL
+maps its Ctrl shortcuts to Cmd) and can be overridden with
+``FLSTUDIO_MCP_TRIGGER_HOTKEY`` (e.g. "ctrl+alt+y" or "cmd+alt+y"). On macOS the
+aliases ``cmd``/``opt`` are normalised to pyautogui's ``command``/``option``.
 """
 
 from __future__ import annotations
@@ -16,16 +18,22 @@ import os
 import sys
 
 DEFAULT_HOTKEY = ("ctrl", "alt", "y")
+DEFAULT_HOTKEY_DARWIN = ("command", "alt", "y")
 _TRIGGER_MODES = {"auto", "hotkey", "manual"}
+# pyautogui's macOS key table knows "command"/"option" but not "cmd"/"opt".
+_DARWIN_KEY_ALIASES = {"cmd": "command", "opt": "option"}
 
 
 def _hotkey() -> tuple[str, ...]:
+    darwin = platform_name() == "darwin"
     env = os.environ.get("FLSTUDIO_MCP_TRIGGER_HOTKEY")
     if env:
         keys = tuple(k.strip().lower() for k in env.replace(" ", "").split("+") if k.strip())
         if keys:
+            if darwin:
+                keys = tuple(_DARWIN_KEY_ALIASES.get(k, k) for k in keys)
             return keys
-    return DEFAULT_HOTKEY
+    return DEFAULT_HOTKEY_DARWIN if darwin else DEFAULT_HOTKEY
 
 
 def trigger_mode() -> str:
