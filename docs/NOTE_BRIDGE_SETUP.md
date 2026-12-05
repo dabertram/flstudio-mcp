@@ -37,3 +37,19 @@ un-armed state above; the `setup` field in every `apply_notes` response says so.
 1. loopMIDI ports up + FL open + controller loaded + daemon running (`fl_ping`).
 2. **Run `MCP Apply` once** from the Piano roll Scripting menu.
 That's it — arrangement / note-writes are automatic from there.
+
+## macOS differences
+- **Shortcut:** FL on macOS maps its Ctrl shortcuts to Cmd, so the default
+  trigger is **Cmd+Opt+Y** (`command+alt+y`). Override with
+  `FLSTUDIO_MCP_TRIGGER_HOTKEY` (`cmd`/`opt` are accepted as aliases).
+- **Accessibility permission:** synthetic keystrokes need it, and macOS drops
+  them *silently* without it. Before sending, the trigger checks
+  `AXIsProcessTrusted`; if the process is not trusted it sends nothing and
+  returns `triggered: false`, `manual_required: true` with the shortcut to press
+  by hand. Grant the permission to the app that runs the **daemon** (or the MCP
+  server, if it sends keys itself), e.g. Terminal/iTerm or the Python host, in
+  System Settings > Privacy & Security > Accessibility, then restart that process.
+- **Trigger modes** (`FLSTUDIO_MCP_TRIGGER_MODE`): `auto` (activate FL, then send
+  the hotkey), `hotkey` (send only; focus FL's Piano Roll yourself), `manual`
+  (send nothing; press the shortcut yourself). The controller still auto-opens
+  the Piano Roll before each note-write in every mode.

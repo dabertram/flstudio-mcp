@@ -38,13 +38,26 @@ def test_platform_name_matches_host():
 
 
 class TestHotkey:
-    def test_default(self, monkeypatch):
+    @pytest.mark.parametrize("plat", ["win32", "linux"])
+    def test_default(self, monkeypatch, plat):
+        monkeypatch.setattr(pt, "platform_name", lambda: plat)
         monkeypatch.delenv("FLSTUDIO_MCP_TRIGGER_HOTKEY", raising=False)
         assert pt._hotkey() == ("ctrl", "alt", "y")
 
+    def test_default_darwin_is_cmd_opt_y(self, monkeypatch):
+        monkeypatch.setattr(pt, "platform_name", lambda: "darwin")
+        monkeypatch.delenv("FLSTUDIO_MCP_TRIGGER_HOTKEY", raising=False)
+        assert pt._hotkey() == ("command", "alt", "y")
+
     def test_env_override(self, monkeypatch):
+        monkeypatch.setattr(pt, "platform_name", lambda: "linux")
         monkeypatch.setenv("FLSTUDIO_MCP_TRIGGER_HOTKEY", "cmd+alt+y")
         assert pt._hotkey() == ("cmd", "alt", "y")
+
+    def test_env_override_darwin_normalises_aliases(self, monkeypatch):
+        monkeypatch.setattr(pt, "platform_name", lambda: "darwin")
+        monkeypatch.setenv("FLSTUDIO_MCP_TRIGGER_HOTKEY", "cmd+opt+y")
+        assert pt._hotkey() == ("command", "option", "y")
 
     def test_env_override_with_spaces(self, monkeypatch):
         monkeypatch.setenv("FLSTUDIO_MCP_TRIGGER_HOTKEY", " ctrl + shift + r ")
@@ -73,8 +86,8 @@ class TestTriggerMode:
         assert result["sent_hotkey"] is False
         assert result["manual_required"] is True
         assert result["focused"] is False
-        assert result["hotkey"] == "cmd+alt+y"
-        assert "press cmd+alt+y" in result["note"]
+        assert result["hotkey"] == "command+alt+y"
+        assert "press command+alt+y" in result["note"]
 
     def test_windows_backend_contract_is_unchanged(self, monkeypatch):
         calls = []
@@ -106,6 +119,13 @@ def test_darwin_find_fl_app_env_override(monkeypatch, tmp_path):
 
 
 class TestDarwinTrigger:
+    @pytest.fixture(autouse=True)
+    def _trusted(self, monkeypatch):
+        # Default: Accessibility granted, independent of the host running the tests.
+        from fl_studio_mcp import _trigger_darwin as td
+
+        monkeypatch.setattr(td, "accessibility_trusted", lambda: True)
+
     def test_activation_uses_applescript(self, monkeypatch):
         from fl_studio_mcp import _trigger_darwin as td
 
@@ -191,3 +211,63 @@ class TestDarwinTrigger:
         assert result["manual_required"] is True
         assert "permission denied" in result["note"]
         assert "cmd+alt+y" in result["note"]
+
+    def test_untrusted_sends_nothing_and_requires_manual(self, monkeypatch):
+        from fl_studio_mcp import _trigger_darwin as td
+
+        fake = _FakePyAutoGUI()
+        monkeypatch.setitem(sys.modules, "pyautogui", fake)
+        monkeypatch.setattr(td, "accessibility_trusted", lambda: False)
+
+        def unexpected(*args, **kwargs):
+            raise AssertionError("no activation without Accessibility")
+
+        monkeypatch.setattr(td, "find_fl_app", lambda: "/Applications/FL Studio 2025.app")
+        monkeypatch.setattr(td, "_activate", unexpected)
+        for mode in ("auto", "hotkey"):
+            result = td.trigger(hotkey=("command", "alt", "y"), settle=0, mode=mode)
+            assert result["accessibility"] is False
+            assert result["sent_hotkey"] is False
+            assert result["manual_required"] is True
+            assert "Accessibility" in result["note"]
+            assert "command+alt+y" in result["note"]
+        assert fake.hotkeys == []
+
+    def test_unknown_trust_falls_back_to_sending(self, monkeypatch):
+        from fl_studio_mcp import _trigger_darwin as td
+
+        fake = _FakePyAutoGUI()
+        monkeypatch.setitem(sys.modules, "pyautogui", fake)
+        monkeypatch.setattr(td, "accessibility_trusted", lambda: None)
+        monkeypatch.setattr(td.time, "sleep", lambda seconds: None)
+        result = td.trigger(mode="hotkey")
+        assert fake.hotkeys == [("command", "alt", "y")]
+        assert result["accessibility"] is None
+        assert result["sent_hotkey"] is True
+
+    def test_accessibility_trusted_never_raises(self, monkeypatch):
+        from fl_studio_mcp import _trigger_darwin as td
+
+        monkeypatch.undo()  # drop the autouse stub; exercise the real check
+        def boom(path):
+            raise OSError("no framework")
+
+        monkeypatch.setattr(td.ctypes.cdll, "LoadLibrary", boom)
+        assert td.accessibility_trusted() is None
+
+
+def test_pianoroll_untrusted_reports_manual(monkeypatch, tmp_path):
+    """End-to-end through apply_notes: revoked Accessibility -> triggered=False."""
+    from fl_studio_mcp import _trigger_darwin as td
+    from fl_studio_mcp import pianoroll
+
+    monkeypatch.setattr(pt, "platform_name", lambda: "darwin")
+    monkeypatch.setenv("FLSTUDIO_MCP_TRIGGER_MODE", "auto")
+    monkeypatch.delenv("FLSTUDIO_MCP_TRIGGER_HOTKEY", raising=False)
+    monkeypatch.setattr(td, "accessibility_trusted", lambda: False)
+    monkeypatch.setattr(pianoroll, "write_apply_script", lambda notes, mode: str(tmp_path / "x"))
+    result = pianoroll.apply_notes([{"pitch": 60}])
+    assert result["triggered"] is False
+    assert result["manual_required"] is True
+    assert result["shortcut"] == "command+alt+y"
+    assert "command+alt+y" in result["hint"]

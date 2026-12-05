@@ -89,7 +89,7 @@ def test_darwin_manual_mode_is_explicit_in_capabilities(monkeypatch):
     assert bridge["focus_automated"] is False
     assert bridge["hotkey_automated"] is False
     assert bridge["manual_apply_required"] is True
-    assert "press cmd+alt+y" in bridge["focus_note"]
-    assert any("press cmd+alt+y" in step for step in rep["manual_steps"])
+    assert "press command+alt+y" in bridge["focus_note"]
+    assert any("press command+alt+y" in step for step in rep["manual_steps"])
     assert not any("Accessibility" in step for step in rep["manual_steps"])
     assert not any("piano-roll note writing" in item for item in rep["automated"])
