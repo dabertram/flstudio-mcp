@@ -20,12 +20,12 @@
 - [x] B6: FLBridge cleanup on crash/exit (atexit + __del__; no orphaned MIDI ports)
 
 ## Phase C — macOS Full-Parity Implementation
-- [ ] C1: macOS trigger/focus stack — AppleScript activation + hotkey (preferred)
-- [ ] C2: Fallback — hotkey-only with deterministic user-visible prompt
-- [ ] C3: Last resort — manual apply mode with explicit capability signal in tool responses
-- [ ] C4: Keep Windows trigger path intact behind platform module boundary + shared interface
+- [x] C1: macOS trigger/focus stack — AppleScript activation + hotkey (preferred) — implemented; live-validate on macOS (docs/MACOS_LIVE_CHECKLIST.md)
+- [x] C2: Fallback — hotkey-only with deterministic user-visible prompt — implemented; live-validate on macOS (docs/MACOS_LIVE_CHECKLIST.md)
+- [x] C3: Last resort — manual apply mode with explicit capability signal in tool responses — implemented; live-validate on macOS (docs/MACOS_LIVE_CHECKLIST.md)
+- [x] C4: Keep Windows trigger path intact behind platform module boundary + shared interface — implemented; live-validate on macOS (docs/MACOS_LIVE_CHECKLIST.md)
 - [x] C5: Capability introspection endpoint/resource (what is automated vs manual per OS) — fl_capabilities + fl://capabilities, incl. app_control block
-- [ ] C6: Complete macOS installer flow (seeding, IAC checks, remediation, daemon guidance)
+- [x] C6: Complete macOS installer flow (seeding, IAC checks, remediation, daemon guidance) — implemented; live-validate on macOS (docs/MACOS_LIVE_CHECKLIST.md)
 
 ## Phase D — Performance, Safety, Efficiency Hardening
 - [x] D1: Command-class timeouts (heavy reads get 15s vs 5s default)

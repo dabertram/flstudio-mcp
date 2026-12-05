@@ -53,3 +53,5 @@ That's it — arrangement / note-writes are automatic from there.
   the hotkey), `hotkey` (send only; focus FL's Piano Roll yourself), `manual`
   (send nothing; press the shortcut yourself). The controller still auto-opens
   the Piano Roll before each note-write in every mode.
+- **Live validation:** after install or any trigger change, run the 4-scenario
+  pass in [MACOS_LIVE_CHECKLIST.md](MACOS_LIVE_CHECKLIST.md).
